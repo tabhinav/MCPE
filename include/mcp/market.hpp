@@ -34,8 +34,8 @@ struct Market {
             if (!std::isfinite(stock_val) || !std::isfinite(interest_rate_val) || !std::isfinite(div_yield_val) || !std::isfinite(sigma_val)) {
                 throw std::invalid_argument("All market parameters must be finite.");
             }
-            if (sigma_val < 0.0) {
-                throw std::invalid_argument("Volatility must be non-negative.");
+            if (sigma_val < 0.0 || stock_val <= 0.0) {
+                throw std::invalid_argument("Stock price must be positive and volatility must be non-negative.");
             }
 
         }
