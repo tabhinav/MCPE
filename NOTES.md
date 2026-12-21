@@ -115,13 +115,84 @@ Add to this file at each milestone. Before an interview, read it end to end.
 
 ---
 
-## M2: Monte Carlo pricer (to fill in)
-- Why std::normal_distribution is not reproducible across standard libraries.
+## M2: Monte Carlo pricer
+
+### How Monte Carlo prices an option (the big picture)
+```
+NormalSource --Z's--> GBMPathGenerator --prices--> Payoff --value--> RunningStats
+```
+- The RNG does NOT produce stock prices, and paths are NOT different stocks.
+  It produces random shocks Z ~ N(0,1): "how lucky the market was", in standard
+  deviations.
+- The path generator turns a shock into a price for the ONE stock being priced:
+  S_T = S0 * exp((r - q - 0.5*sigma^2)*T + sigma*sqrt(T)*Z)
+  Example, S0 = 100, r = 5%, sigma = 20%, T = 1:
+    Z = 0    -> 100*e^0.03  ~ 103.05  (an "average" year)
+    Z = +0.5 -> 100*e^0.13  ~ 113.88
+    Z = -1   -> 100*e^-0.17 ~  84.37  (1 s.d. down)
+    Z = +2   -> 100*e^0.43  ~ 153.73
+- Each path is one possible future of the same stock. Price =
+  exp(-rT) * average of payoff over all paths; the law of large numbers makes this
+  converge to the true expected value, and the CLT gives the standard error.
+- These are risk-neutral scenarios, not forecasts: the drift is r - q, not the
+  stock's real expected return, because option prices come from a hedging argument.
+- With several time steps (Asian/barrier options), each path uses one Z per step,
+  so the price moves through the year; still one stock, its whole route.
+
+### RunningStats (stats.hpp / stats.cpp)
+- Welford's update: mean and variance one value at a time, O(1), no stored data.
+  Naive formula (sum(x^2) - sum(x)^2/n)/(n-1) subtracts two huge, nearly equal
+  numbers when the mean is much larger than the spread.
+- Measured on {1e9+4, 1e9+7, 1e9+13, 1e9+16}: Welford gives exactly 30; the naive
+  formula gives -170.67, a NEGATIVE variance from four numbers.
+- Chan's formula merges two summaries (count, mean, M2) in O(1) without the raw
+  data. This is what lets each block of paths keep its own stats in M5.
+- Merging is close but NOT bit-identical to one stream (rounding happens in a
+  different order). Measured, 100,000 values in 10 merged blocks vs one stream:
+  relative difference 1.1e-14 in the mean, 4.8e-15 in the variance.
+  So M5 needs a fixed block order to get identical results for any thread count.
+- variance() returns NaN for n < 2 (population_variance() for n == 0): the value is
+  undefined, and returning 0 would make the pricer report SE = 0 and a zero-width
+  confidence interval, which looks like perfect certainty.
+- Class declared in the header (short getters inline); bodies in stats.cpp, same
+  layout as market and black_scholes.
+- Merge with an empty side is a direct copy, so tests check it with exact EXPECT_EQ.
+
+### NormalSource (rng.hpp)
+- The single source of randomness in the project: fills a buffer with N(0,1) draws.
+- Two layers:
+  1. Engine (std::mt19937_64): deterministic raw 64-bit integers from a seed.
+     "Random" means statistically random-looking, not unpredictable.
+  2. Distribution (std::normal_distribution<double>): turns the integers into
+     standard normals (mean 0, s.d. 1).
+- Three guarantees:
+  1. Reproducible: same seed -> same numbers -> same price. Needed for debugging,
+     EXPECT_EQ tests, and reproducing README numbers.
+  2. Independent streams from (master_seed, stream_id): each M5 block gets its own
+     stream. Overlapping or correlated streams would mean fewer truly independent
+     samples than claimed, and a wrong SE with no visible sign. Seed is built by
+     mixing both through std::seed_seq, not master_seed + stream_id (with addition,
+     (42, stream 1) and (43, stream 0) would be the same stream).
+  3. Correct distribution: checked by mean ~ 0, variance ~ 1 over 10^6 draws.
+- State rules: engine and distribution both change on every draw. libstdc++'s
+  normal_distribution makes normals in pairs and keeps the second for next time, so:
+  - each stream has its own distribution object, never shared;
+  - consecutive fill() calls continue the sequence (1000 at once == 500 + 500);
+  - copying a NormalSource duplicates its state (two "independent" sources giving
+    identical numbers), so copying is disabled.
+- Deliberately narrow: knows nothing about stocks, paths or options; drift and
+  volatility are applied by the path generator. That makes antithetic variates
+  (same Z's, signs flipped) and common random numbers (same Z's, different
+  parameters) just "pass a different buffer", with no change here.
+- Choice: std::normal_distribution rather than my own Box-Muller. Trade-off: the
+  C++ standard does not fix its algorithm, so the same seed gives different numbers
+  with libstdc++ (g++) and libc++ (clang). Results are reproducible with my
+  toolchain, not across compilers. Acceptable here because the project is built
+  with one compiler (g++ 13.3).
+
+### Still to fill in
 - Exact GBM step vs Euler: no discretisation bias for European options.
 - Standard error, 95% CI, and why a test should allow about 3-4 SE, not 1.96.
-- Welford running variance vs the naive sum-of-squares formula (cancellation when
-  mean >> spread); merging partial results (Chan's formula).
-- Box-Muller vs std::normal_distribution; why u must never be exactly 0.
 - Why buffers are allocated once outside the path loop.
 
 ## M3: Convergence (to fill in)
