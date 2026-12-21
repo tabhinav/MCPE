@@ -11,10 +11,11 @@
 namespace mcp {
 
 double option_price(const Market& market_params, double K, double T, mcp::OptionType option_type) {
-    const double sigma = market_params.sigma_val();
     const double stock = market_params.stock_val();
     const double r = market_params.interest_rate_val();
     const double q = market_params.div_yield_val();
+    const double sigma = market_params.sigma_val();
+
 
     // check K and T for isfinite to account for NaN and infinity values
     if (!std::isfinite(K) || !std::isfinite(T)) {
