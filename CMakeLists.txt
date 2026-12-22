@@ -49,7 +49,8 @@ add_executable(tests
   tests/test_stats.cpp
   tests/test_rng.cpp
   tests/test_paths.cpp
-  tests/test_payoff.cpp)
+  tests/test_payoff.cpp
+  tests/test_pricer.cpp)
 target_link_libraries(tests PRIVATE mcp GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(tests)
