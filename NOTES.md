@@ -260,3 +260,10 @@ master_seed = 42                    <- which experiment (one complete pricing ru
 - RNG streams keyed by block index, not thread id; reduce in block order, so the
   result is bit-identical for any thread count.
 - False sharing; why speed-up flattens beyond 8 physical cores (SMT).
+
+---
+
+## Deferred tasks (do later)
+- Rename GBMPathGenerator::steps() to get_steps() everywhere it is used
+  (path_generator.hpp, its doc comment, pricer.cpp, tests/test_paths.cpp, and any
+  later callers). Reverted to steps() for now so everything stays consistent.
