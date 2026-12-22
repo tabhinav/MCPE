@@ -1,11 +1,9 @@
 #pragma once
 
 #include "mcp/market.hpp"
+#include "mcp/option_type.hpp"
 
 namespace mcp {
-    // Enum to represent the type of option: Call or Put
-    enum class OptionType { Call, Put };
-
     // Black-Scholes price of a European call/put, with continuous dividend yield.
     // Input parameters:
     // - market_params: Market parameters (S0, r, q, sigma); validated by the Market constructor
