@@ -190,6 +190,59 @@ NormalSource --Z's--> GBMPathGenerator --prices--> Payoff --value--> RunningStat
   toolchain, not across compilers. Acceptable here because the project is built
   with one compiler (g++ 13.3).
 
+### master_seed and stream_id: what they mean for the pricer
+- Problem: 10^6 simulated futures each need their own random shocks, and
+  1. Independence: no two paths may share random numbers, or there are fewer
+     distinct scenarios than claimed and the SE claims more accuracy than it has.
+  2. Reproducibility: the same configuration must give exactly the same price
+     (debugging, exact-equality tests, reproducible README numbers).
+  3. In M5: which thread runs which paths changes between runs; the randomness
+     must not depend on that.
+- The simulation is an experiment divided into numbered batches:
+```
+master_seed = 42                    <- which experiment (one complete pricing run)
+ |-- stream 0  -> paths      1 - 16,384
+ |-- stream 1  -> paths 16,385 - 32,768
+ |-- ...
+ `-- stream 60 -> last batch
+```
+- master_seed identifies the run: same seed -> same price exactly; a new seed is an
+  independent re-run of the whole experiment (used in M3 to measure error over many
+  seeds, and in the CI coverage test).
+- stream_id identifies a block of paths within the run, numbered by BLOCK, not by
+  thread. Whichever thread processes block 7 uses stream 7 and draws the same
+  numbers, so the price is identical with 1, 2, 4 or 8 threads.
+  (In M2 everything is single-threaded and uses stream 0.)
+- Splitting each 64-bit number into two 32-bit halves is packaging: seed_seq only
+  accepts 32-bit pieces. Without the split the top half is silently dropped, so two
+  different seeds could become the same stream (the HighBitSplit test guards this).
+- seed_seq is the mixer: it scrambles all four pieces together, so seeds 42 and 43,
+  or streams 7 and 8, give unrelated sequences, and (42, stream 1) differs from
+  (43, stream 0), which simple addition would not guarantee.
+- Why it matters:
+  | If this went wrong...            | ...effect on the pricer                         |
+  |----------------------------------|-------------------------------------------------|
+  | Streams overlap or repeat        | Fewer independent paths than claimed: SE too    |
+  |                                  | small, confidence intervals too narrow          |
+  | Streams depend on the thread     | Different prices for 1 vs 8 threads             |
+  | Same seed not reproducible       | No exact tests; README cannot be reproduced     |
+  So this class underpins two headline claims: correct error bars, and identical
+  results regardless of thread count.
+
+### NormalSource copy and move rules (rng.hpp)
+- Copying is banned (copy constructor and copy assignment = delete). A copy would
+  duplicate the engine's exact state, so the original and the copy would produce the
+  same numbers. Two sources that look independent but aren't would mean the "10^6
+  paths" contain duplicates, and the standard error would be wrong with no visible
+  sign. With copying deleted, `auto b = a;` simply doesn't compile.
+- Moving is allowed (move constructor and move assignment = default). A move
+  transfers the state; afterwards the original shouldn't be used. Nothing is
+  duplicated, so that's safe, and it is needed for std::vector<NormalSource> in M5.
+- Note: deleting the copy operations also stops the compiler generating moves, so
+  the moves must be declared = default explicitly.
+- Tested by MovePreservesState: values 1-1000 before the move and 1001-2000 after it
+  match a fresh source drawing 2000 in one go, exactly.
+
 ### Still to fill in
 - Exact GBM step vs Euler: no discretisation bias for European options.
 - Standard error, 95% CI, and why a test should allow about 3-4 SE, not 1.96.
