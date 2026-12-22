@@ -10,7 +10,9 @@ double GBMPathGenerator::validated_maturity(double T)
     if (!std::isfinite(T) || T <= 0.0)
         throw std::invalid_argument("T must be finite and > 0");
     return T;
+
 }
+
 
 std::size_t GBMPathGenerator::validated_num_steps(std::size_t num_steps)
 { // throws or returns num_steps unchanged

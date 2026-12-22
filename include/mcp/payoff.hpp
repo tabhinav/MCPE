@@ -2,7 +2,6 @@
 #include "mcp/option_type.hpp"
 #include <span>
 
-// TODO: payoff interface
 namespace mcp {
 
 // Interface: maps one simulated path to its undiscounted payoff at maturity.
@@ -15,8 +14,8 @@ public:
 
 class EuropeanOption final : public Payoff {
 private:
-    double K_;
-    OptionType type_;
+    const double K_;
+    const OptionType type_;
 
     // throws or returns strike price unchanged
     static double validate_strike_price(double K);
