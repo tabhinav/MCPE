@@ -47,7 +47,8 @@ add_executable(tests
   tests/test_sanity.cpp
   tests/test_black_scholes.cpp
   tests/test_stats.cpp
-  tests/test_rng.cpp)
+  tests/test_rng.cpp
+  tests/test_paths.cpp)
 target_link_libraries(tests PRIVATE mcp GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(tests)
