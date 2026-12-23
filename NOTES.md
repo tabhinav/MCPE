@@ -458,6 +458,64 @@ error actually achieved?
 - Done when: slope ~ -0.50, RMSE ~ mean SE at every N, bias ~ 0 (within RMSE/sqrt(M)),
   plot in results/convergence.png, all committed.
 
+### M3 results
+Three runs of the same experiment, differing only in M (runs per N):
+
+| M      | Fitted slope | Fitted C (RMSE = C/sqrt(N)) | RMSE / mean SE | Expected ratio noise | Time    |
+|--------|--------------|-----------------------------|----------------|----------------------|---------|
+| 100    | -0.5007      | -                           | 0.92 - 1.16    | +/- 7%               | ~9 s    |
+| 500    | -0.4917      | 13.71                       | 0.96 - 1.06    | +/- 3%               | ~45 s   |
+| 10,000 | **-0.4997**  | **14.69**                   | **0.995 - 1.012** | +/- 0.7%          | ~13.5 min |
+
+Final (committed) result, M = 10,000:
+- Slope -0.4997 vs theory -0.5: the error falls at the 1/sqrt(N) CLT rate.
+- Fitted constant 14.69 vs 14.72 (the s.d. of the discounted call payoff): the payoff's
+  standard deviation is recovered from the pricing errors alone, within 0.2%.
+- RMSE / mean SE within 0.995 - 1.012 at every N from 1,000 to 1,000,000: the reported
+  SE matches the actual error to about 1%. The error bars are honest.
+- Bias ~1e-4 at N = 1e6, within RMSE/sqrt(M) ~ 1.5e-4: the estimator is unbiased.
+- Selected rows: N = 1e3 RMSE 0.4663 (SE 0.4654); N = 1e4 0.1475 (0.1472);
+  N = 1e5 0.0471 (0.0465); N = 1e6 0.01476 (0.01472).
+
+Interpreting the noisier runs:
+- Each RMSE comes from M runs, so it carries relative noise ~ 1/sqrt(2M):
+  7% at M = 100, 3% at M = 500, 0.7% at M = 10,000.
+- At M = 100, N = 2,000 had RMSE/SE = 1.16 (~2.3 s.d. out). With 10 points, one about
+  2 s.d. out is normal, and the slope over all points was still -0.5007.
+- M = 500's slope of -0.4917 is within its own noise. More runs don't change the
+  answer; they shrink the scatter around it.
+- Cost grows like N * M: M = 10,000 is 100,000 pricings, ~1.9e10 paths, ~13.5 min.
+
+Reproducibility:
+- results/convergence.csv was produced with num_runs = 10000, and the committed
+  convergence.cpp has num_runs = 10000. Same seeds (1, 2, 3, ... across all runs, in the
+  same order), so rerunning reproduces the CSV exactly. Code and data must agree.
+
+Plot (scripts/plot_convergence.py -> results/convergence.png, also in README.md):
+- Log-log axes: a power law RMSE = C * N^b is a straight line with slope b.
+- RMSE as markers, mean SE as a line: the markers sit on the line = honest SE.
+- Fit by least squares on (log10 N, log10 RMSE) with numpy.polyfit.
+- The slope -1/2 reference line, if anchored at the data, sat exactly under it and was
+  invisible; drawn at half height ("shifted down"), since only its slope matters.
+- y-axis ticks in plain decimals (0.01, 0.02, 0.05, ...) instead of one 10^-1 label.
+- Headless (matplotlib Agg backend), so it runs in WSL.
+
+Bug found while building the app:
+- e = sum_err + mc_result.price - bs_call added the running total into each run's
+  error; sum_err += e then roughly doubled the total every run -> after 100 runs
+  ~2^100 ~ 1e30 too large (RMSE ~ 1e27). Fix: e = mc_result.price - bs_call.
+  The mean SE column was correct throughout (it never touched sum_err), which is what
+  pointed at the error calculation.
+- Earlier draft bug: PricerConfig{.num_paths = num_runs} priced every run with 100
+  paths (M) instead of N. Clear names (num_paths vs num_runs) make this harder.
+
+Interview lines:
+- "I validated the pricer by running it 10,000 times at each of 10 sample sizes: the
+  error falls with slope -0.4997 on a log-log plot, and the standard error the pricer
+  reports matches the actual error to within about 1% at every size."
+- "From the errors alone I recovered the payoff's standard deviation, 14.69 against
+  the theoretical 14.72."
+
 ## M4: Variance reduction (to fill in)
 - Antithetic: compare at an equal number of payoff evaluations; the sample is
   the pair average, not each half.
@@ -474,3 +532,9 @@ error actually achieved?
 - Rename GBMPathGenerator::steps() to get_steps() everywhere it is used
   (path_generator.hpp, its doc comment, pricer.cpp, tests/test_paths.cpp, and any
   later callers). Reverted to steps() for now so everything stays consistent.
+- Rename option_price() to bs_european_price(), so the name says it is the
+  Black-Scholes closed form for EUROPEAN options (no early exercise; an American
+  pricer would otherwise be ambiguous). Update black_scholes.hpp/.cpp, its doc
+  comment, the comment in option_type.hpp, tests/test_black_scholes.cpp,
+  tests/test_pricer.cpp, apps/price.cpp,
+  apps/convergence.cpp, and NOTES.md mentions.
