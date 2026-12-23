@@ -21,20 +21,27 @@ constexpr double kMaturity = 1.0;
 constexpr std::size_t kDefaultPaths = 1'000'000;
 constexpr std::uint64_t kDefaultSeed = 42;
 
-mcp::Market default_market() {
-    return mcp::Market{kSpot, kRate, kDividend, kVolatility};
+mcp::Market default_market()
+{
+    return mcp::Market { kSpot, kRate, kDividend, kVolatility };
 }
 
-mcp::PricerConfig default_config(std::uint64_t seed = kDefaultSeed, std::size_t num_paths = kDefaultPaths) {
-    return mcp::PricerConfig{
+mcp::PricerConfig default_config(
+    std::uint64_t seed = kDefaultSeed,
+    std::size_t num_paths = kDefaultPaths,
+    mcp::VarianceReduction vr = mcp::VarianceReduction::None)
+{
+    return mcp::PricerConfig {
         .num_paths = num_paths,
         .seed = seed,
+        .vr = vr,
     };
 }
 
-}  // namespace
+} // namespace
 
-TEST(MonteCarloEuropean, CallMatchesBlackScholes) {
+TEST(MonteCarloEuropean, CallMatchesBlackScholes)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
@@ -47,7 +54,8 @@ TEST(MonteCarloEuropean, CallMatchesBlackScholes) {
     EXPECT_LT(std::abs(mc.price - bs), 4.0 * mc.std_error);
 }
 
-TEST(MonteCarloEuropean, CallStandardErrorMatchesTheory) {
+TEST(MonteCarloEuropean, CallStandardErrorMatchesTheory)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
@@ -59,7 +67,8 @@ TEST(MonteCarloEuropean, CallStandardErrorMatchesTheory) {
     EXPECT_NEAR(mc.std_error, expected_se, 0.02 * expected_se);
 }
 
-TEST(MonteCarloEuropean, PutMatchesBlackScholes) {
+TEST(MonteCarloEuropean, PutMatchesBlackScholes)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
@@ -74,7 +83,8 @@ TEST(MonteCarloEuropean, PutMatchesBlackScholes) {
     EXPECT_NEAR(mc.std_error, expected_se, 0.02 * expected_se);
 }
 
-TEST(MonteCarloEuropean, ConfidenceIntervalIsConsistent) {
+TEST(MonteCarloEuropean, ConfidenceIntervalIsConsistent)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
@@ -89,7 +99,8 @@ TEST(MonteCarloEuropean, ConfidenceIntervalIsConsistent) {
     EXPECT_GE(mc.ci_high, bs);
 }
 
-TEST(MonteCarloEuropean, SameSeedIsReproducible) {
+TEST(MonteCarloEuropean, SameSeedIsReproducible)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
@@ -102,7 +113,8 @@ TEST(MonteCarloEuropean, SameSeedIsReproducible) {
     EXPECT_EQ(run1.std_error, run2.std_error);
 }
 
-TEST(MonteCarloEuropean, DifferentSeedDiffers) {
+TEST(MonteCarloEuropean, DifferentSeedDiffers)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
@@ -115,7 +127,8 @@ TEST(MonteCarloEuropean, DifferentSeedDiffers) {
     EXPECT_NE(run42.price, run43.price);
 }
 
-TEST(MonteCarloEuropean, MultiStepEuropeanAgrees) {
+TEST(MonteCarloEuropean, MultiStepEuropeanAgrees)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/12);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
@@ -127,12 +140,32 @@ TEST(MonteCarloEuropean, MultiStepEuropeanAgrees) {
     EXPECT_LT(std::abs(mc.price - bs), 4.0 * mc.std_error);
 }
 
-TEST(MonteCarloEuropean, InvalidConfigThrows) {
+TEST(MonteCarloEuropean, InvalidConfigThrows)
+{
     EXPECT_THROW((void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/0)), std::invalid_argument);
     EXPECT_THROW((void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/1)), std::invalid_argument);
+
+    // Antithetic variates require an even number of paths >= 4 (at least 2 pairs)
+    EXPECT_THROW(
+        (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/5, mcp::VarianceReduction::Antithetic)),
+        std::invalid_argument);
+    EXPECT_THROW(
+        (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/2, mcp::VarianceReduction::Antithetic)),
+        std::invalid_argument);
+    EXPECT_THROW(
+        (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/5, mcp::VarianceReduction::Both)),
+        std::invalid_argument);
 }
 
-TEST(MonteCarloEuropean, MonteCarloPricerTest) {
+TEST(MonteCarloEuropean, ValidBoundaryConfigDoesNotThrow)
+{
+    EXPECT_NO_THROW(
+        (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/4, mcp::VarianceReduction::Antithetic)));
+    EXPECT_NO_THROW((void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/4, mcp::VarianceReduction::Antithetic)));
+}
+
+TEST(MonteCarloEuropean, MonteCarloPricerTest)
+{
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
