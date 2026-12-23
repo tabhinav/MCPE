@@ -243,13 +243,220 @@ master_seed = 42                    <- which experiment (one complete pricing ru
 - Tested by MovePreservesState: values 1-1000 before the move and 1001-2000 after it
   match a fresh source drawing 2000 in one go, exactly.
 
-### Still to fill in
-- Exact GBM step vs Euler: no discretisation bias for European options.
-- Standard error, 95% CI, and why a test should allow about 3-4 SE, not 1.96.
-- Why buffers are allocated once outside the path loop.
+### NormalSource tests (what each one proves)
+- Same (seed, stream) -> identical 1000 values, compared exactly (EXPECT_EQ).
+- Different master seed / different stream -> different sequences.
+- HighBitSplit: seeds 0x00000000FFFFFFFF vs 0xFFFFFFFFFFFFFFFF share the low 32 bits;
+  without the 32-bit split they would be the same stream. (A first version used seeds
+  differing in the LOW bit, which would pass even without the split: a test must be
+  able to fail for the bug it targets.)
+- FillContinuesSequence: one fill of 1000 == fills into span.first(500) and
+  span.last(500) of one buffer (state carries across calls; fill works on sub-spans).
+- Moments: 10^6 draws, |mean| < 0.004, |var - 1| < 0.006 (about 4 SE each:
+  SE(mean) = 1/sqrt(N) = 0.001, SE(var) = sqrt(2/N) ~ 0.0014). A typo gave 0.0006
+  (~0.4 SE); it passed only by luck with that seed.
+- MovePreservesState: values before/after a move match a fresh source drawing 2000.
+- Lesson: compare OUTPUTS (filled vectors), not generator objects; there is no
+  meaningful operator== for a random number generator.
 
-## M3: Convergence (to fill in)
-- Why plot RMSE over many seeds rather than |error| from one run.
+### GBMPathGenerator (path_generator.hpp / .cpp)
+- Exact log-space step, not Euler:
+  ln S_{k+1} = ln S_k + (r - q - 0.5*sigma^2)*dt + sigma*sqrt(dt)*Z_k
+  This is the exact solution of the GBM SDE over each step, so any number of steps
+  (including 1) gives the correct distribution: no discretisation bias. Euler,
+  S_{k+1} = S_k*(1 + r*dt + sigma*sqrt(dt)*Z), is only approximate.
+- -0.5*sigma^2 is the Ito correction, so that E[S_T] = S0*exp((r - q)T).
+  Without it the mean would be S0*exp((r - q + 0.5*sigma^2)T) ~ 107.25, not 105.13.
+- Path layout: path.size() == n_steps, path[i] = price at t_(i+1); path.back() = S_T;
+  S0 is not stored. Every slot is written.
+- Constants (dt, ln S0, drift per step, sigma*sqrt(dt), exp(-rT)) are computed ONCE,
+  as const members in the initializer list. A first version recomputed log/pow/sqrt
+  inside the loop on every step of every path.
+- Validation first, with const members: static helpers validated_maturity(T) and
+  validated_num_steps(n) are called in the initializer list for the FIRST-declared
+  members; later members are computed from members already known to be valid.
+  Members are initialised in DECLARATION order, not initializer-list order
+  (that is what -Wreorder warns about).
+- If a constructor throws, the object never exists, so values computed from bad input
+  in the initializer list go nowhere. Safe here only because the computations are
+  floating point (inf/NaN, well defined); integer division by zero would be UB.
+- No reference to Market is stored: a const Market& member would dangle if the
+  generator outlived a temporary Market.
+- generate() is const with no mutable state, so one generator can be shared by
+  threads in M5. Buffers are owned by the caller; generate never allocates.
+- Size mismatch throws: one comparison per path, negligible next to the exp() calls.
+- Bugs caught along the way (and the tests that catch them):
+  - drift stored without * dt: with 12 steps and Z = 0, S_T = 100*e^0.36 ~ 143.33
+    instead of 103.05 -> ZeroShocksMultiStep.
+  - loop that wrote the price BEFORE each shock and stopped one step early: the last
+    shock unused, path.back() never written -> ZeroShocksGiveDriftOnly.
+  - path[0] = ln S0 (a log price in a slot meant for prices).
+- Tests: deterministic (Z = 0, +1, -1, 12 zero steps; literals from Python, e.g.
+  100*math.exp(0.23) = 125.86000099294778), invalid T / steps / span sizes, and
+  statistical (mean of S_T, mean and variance of ln S_T, ~4 SE) for n = 10 and n = 1.
+  The 12-step result is off by ~5e-13 from 12 rounded additions plus log/exp.
+
+### Payoff (payoff.hpp / .cpp)
+- Payoff is an abstract interface: virtual ~Payoff() = default and
+  virtual double operator()(std::span<const double> path) const = 0.
+  The destructor must be virtual: deleting a derived object through a Payoff*
+  otherwise is undefined behaviour.
+- "Call vs put is a parameter, not a different kind of payoff, so it's an enum;
+  different kinds of payoff (European, Asian, barrier) are subclasses."
+  EuropeanOption(K, OptionType) reuses the same OptionType as option_price.
+- OptionType moved to its own header (option_type.hpp): defining the enum in two
+  headers breaks any file that includes both ("redefinition").
+- override: the compiler checks the signature matches the base. final: no further
+  derivation. explicit constructor.
+- Strike is validated (finite, > 0); empty path throws (path.back() on an empty span
+  is undefined behaviour).
+- operator() uses if/else, so every path returns. An if / else-if with no final
+  return is "control reaches end of non-void function": undefined behaviour if an
+  enum ever held another value. Treat that warning as an error.
+- Why virtual and not templates: one virtual call per path costs a few ns, against
+  ~20-50 ns for the random draws and exp on each path; the flexibility is almost free.
+- Out-of-class definition must repeat the full signature, including const:
+  double EuropeanOption::operator()(std::span<const double> path) const { ... }
+  (override and [[nodiscard]] stay on the declaration only.)
+
+### MonteCarloPricer (pricer.hpp / .cpp)
+- PricerConfig {num_paths, seed} and MCResult {price, std_error, ci_low, ci_high,
+  num_paths, seconds} are plain public structs. The pricer stores its config by value
+  (const PricerConfig config_), validated in the constructor (num_paths >= 2: a
+  standard error needs at least two samples).
+- The generator and payoff are passed to price() as const&, not stored: no dangling
+  references, and one pricer can price several options.
+- Loop: source.fill(z) -> gen.generate(z, path) -> stats.update(payoff(path)).
+  z and path are allocated ONCE before the loop; nothing allocates inside it.
+- Discount once at the end: e^{-rT} is the same constant for every path, so
+  price = df * mean and SE = df * sqrt(var / N) (scaling every sample by a constant
+  scales the standard deviation by the same constant). Saves N multiplications.
+- 95% CI = price +/- z95 * SE, z95 = 1.959963984540054 (97.5% normal quantile) as a
+  named constant.
+- Timing with std::chrono::steady_clock (monotonic; system_clock can jump if the
+  clock is adjusted), converted with duration<double>(end - start).count().
+
+### Why tests allow ~4 SE, not 1.96
+- A 95% check fails 1 time in 20 on average; with a dozen such checks in the suite,
+  one would fail regularly for no real reason. 4 SE fails about 6 times in 100,000.
+  With a fixed seed the outcome is deterministic either way, but 4 SE stays robust
+  when seeds change.
+
+### M2 results (S0 = K = 100, r = 5%, q = 0, sigma = 20%, T = 1, N = 10^6, seed 42)
+| | MC price | SE | 95% CI | Black-Scholes | MC - BS |
+|---|---|---|---|---|---|
+| Call | 10.468025 | 0.014728 | [10.439159, 10.496890] | 10.450584 | +1.18 SE |
+| Put | 5.578159 | 0.008668 | [5.561170, 5.595148] | 5.573526 | +0.53 SE |
+- SEs match theory: call payoff s.d. 14.72 -> 0.01472; put 8.65 -> 0.00865.
+- 12-step European call: 0.90 SE from Black-Scholes (no discretisation bias).
+- CI coverage: 200 seeds x 10^4 paths, the 95% CI contained the BS price
+  191/200 = 95.5% of the time. This shows the SE is correct, not just plausible.
+- Speed: ~45 ms per 10^6 single-step paths (Release, g++ 13.3, Ryzen 9 7940HS, WSL2).
+  Timings vary run to run (44-48 ms); prices are bit-identical. Hence medians in M5.
+
+### Practical lessons from M2
+- A program must be rebuilt (bt) after editing; running the old binary shows old output.
+- Don't keep an old editor tab open while files are changed elsewhere: saving it
+  overwrites the newer version (happened with stats.hpp).
+- `git add .` picks up stray changes (two blank lines in path_generator.cpp); add
+  specific files, or check `git diff --stat` first.
+
+## M3: Convergence study
+
+Question: does the MC error shrink like 1/sqrt(N), and does the reported SE match the
+error actually achieved?
+
+### The three quantities
+- SE = std_error in MCResult: the pricer's OWN estimate of its uncertainty, computed
+  inside a single run with no knowledge of the true answer:
+  SE = e^{-rT} * s / sqrt(N), s = sample s.d. of the N payoffs.
+  "My price is probably within about +/- SE of the truth." Standard call: s ~ 14.72,
+  so at N = 10,000, SE ~ 0.147.
+- RMSE (root mean squared error): the ACTUAL error, measured against the true price
+  (possible only because Black-Scholes gives the exact answer). Over M independent
+  runs with errors e_i = price_i - BS:
+  RMSE = sqrt( (e_1^2 + ... + e_M^2) / M )
+  Squaring stops positive and negative errors cancelling; the root returns to price
+  units. RMSE estimates the standard deviation of the error, which is exactly what SE
+  claims to be, so they are directly comparable. (The mean |error| would be about
+  sqrt(2/pi) ~ 0.8 x SE even if everything were perfect.)
+- Bias: the average SIGNED error, bias = (e_1 + ... + e_M) / M.
+  Random errors go both ways and average out, so bias ~ 0. A bias that does not shrink
+  as N grows means a systematic bug (e.g. a missing -0.5*sigma^2: every run
+  overshoots, and no number of paths fixes it).
+  RMSE^2 = bias^2 + variance, so with zero bias RMSE measures pure randomness.
+
+### Worked example: N = 10,000, M = 5 runs, BS = 10.4506 (illustrative numbers)
+| Run (seed) | MC price | SE (from run) | e_i = price - BS | e_i^2  |
+|------------|----------|---------------|------------------|--------|
+| 1          | 10.520   | 0.148         | +0.069           | 0.0048 |
+| 2          | 10.310   | 0.146         | -0.141           | 0.0199 |
+| 3          | 10.470   | 0.147         | +0.019           | 0.0004 |
+| 4          | 10.690   | 0.149         | +0.239           | 0.0571 |
+| 5          | 10.410   | 0.146         | -0.041           | 0.0017 |
+- Mean SE = (0.148 + 0.146 + 0.147 + 0.149 + 0.146) / 5 = 0.147 (what the pricer claims)
+- RMSE = sqrt(0.0839 / 5) = sqrt(0.0168) = 0.130 (the actual typical error)
+- Bias = (+0.069 - 0.141 + 0.019 + 0.239 - 0.041) / 5 = +0.029 (close to 0)
+- RMSE 0.130 vs mean SE 0.147: close, so the error bars are honest; with only 5 runs
+  they don't match exactly; with M = 100 they agree to within a few percent.
+- CSV row for this N: 10000,5,0.130,0.147,0.029,...
+
+### Why not price once at each N
+- Runs 3 and 4 above: same N, same pricer, but very different distances from the truth.
+- Distance in SE units = (price - BS) / SE (a z-score):
+  - Run 3: error = 10.470 - 10.4506 = +0.0194; 0.019 / 0.147 = 0.13 SE
+  - Run 4: error = 10.690 - 10.4506 = +0.2394; 0.239 / 0.149 = 1.60 SE
+  Same SE (~0.147-0.149), only the seed differs, yet run 4's error is ~12x run 3's.
+- Neither is unusual: P(|Z| < 0.13) ~ 10% (this close happens about 1 run in 10);
+  P(|Z| > 1.60) ~ 11% (this far about 1 run in 9). Ordinary luck, both ways.
+- Plotting single runs could show the error RISING with N:
+  | N       | True SE | Single run happened to be... | Plotted error |
+  |---------|---------|------------------------------|---------------|
+  | 10,000  | 0.147   | lucky (like run 3)           | 0.019         |
+  | 100,000 | 0.0466  | unlucky (2 SE off)           | 0.093         |
+  Error up 5x while N went up 10x: the opposite of the truth. One run per N measures
+  luck. Averaging squared errors over M = 100 runs removes the luck and leaves the
+  typical error, which is what falls as 1/sqrt(N).
+- Same reason the M2 tests allow 4 SE: P(|Z| > 4) ~ 0.006%, so a run that far off
+  points to a bug, not bad luck.
+
+### Where z = (price - BS) / SE comes from
+1. Let Y_i = e^{-rT} * payoff on path i. The Y_i are i.i.d. (fresh random numbers per
+   path) with mean mu = E[Y_i] = the true price (risk-neutral pricing: price =
+   E[discounted payoff]; for a European call under GBM this is exactly BS), and
+   standard deviation sigma (~14.72 for the standard call).
+2. The MC price is the sample mean P = (Y_1 + ... + Y_N) / N.
+   E[P] = mu = BS (unbiased); Var(P) = sigma^2 / N (independence), so sd(P) = sigma/sqrt(N).
+3. CLT: for large N, P ~ Normal(BS, sigma^2 / N) approximately.
+4. Standardising a normal: if X ~ Normal(m, d^2) then Z = (X - m) / d ~ Normal(0, 1).
+   So Z = (P - BS) / (sigma / sqrt(N)) ~ Normal(0, 1).
+5. sigma is unknown, so each run uses its own sample s.d. s: SE = s / sqrt(N)
+   (e^{-rT} already included because the Y_i are discounted). Hence
+   z = (price - BS) / SE.
+   Strictly this is Student-t with N - 1 degrees of freedom; for N >= 1,000 it is
+   indistinguishable from the normal.
+- Meaning: numerator = raw error in price units; denominator = how large such errors
+  typically are; z = how many typical errors away the run landed. This puts runs at
+  very different N (very different SEs) on one common scale.
+- Ties to the rest of the project:
+  - The 95% CI is the same formula rearranged: BS lies in [price - 1.96 SE,
+    price + 1.96 SE] exactly when |z| <= 1.96, which happens 95% of the time.
+  - The coverage test (191/200 = 95.5%) measures how often |z| <= 1.96.
+  - The 4-SE test checks |z| < 4 (fails by chance ~6 times in 100,000).
+  - In M3, RMSE / mean SE ~ 1 is the same idea averaged over many runs: the z values
+    should have spread ~1. If SE were too small, z would spread wider and RMSE > SE.
+
+### Experiment design (convergence app)
+- Grid: N = 1,000; 2,000; 5,000; 10,000; 20,000; 50,000; 100,000; 200,000; 500,000;
+  1,000,000 (log-spaced). M = 100 runs per N; every run gets its own seed (a counter
+  across all N), so points are independent. Cost ~1.9e8 paths ~ 9 s.
+- Per N: RMSE, mean SE, bias, total time -> one CSV row
+  (num_paths,num_runs,rmse,mean_se,bias,seconds) in results/convergence.csv.
+- Expected (SE = 14.72 / sqrt(N)): 0.4655 at 1e3, 0.1472 at 1e4, 0.04655 at 1e5,
+  0.01472 at 1e6. With M = 100, each RMSE has ~ +/-7% noise (1/sqrt(2M)); fitted
+  log-log slope ~ -0.50 +/- 0.02.
+- Done when: slope ~ -0.50, RMSE ~ mean SE at every N, bias ~ 0 (within RMSE/sqrt(M)),
+  plot in results/convergence.png, all committed.
 
 ## M4: Variance reduction (to fill in)
 - Antithetic: compare at an equal number of payoff evaluations; the sample is
