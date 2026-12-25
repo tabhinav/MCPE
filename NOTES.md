@@ -516,10 +516,56 @@ Interview lines:
 - "From the errors alone I recovered the payoff's standard deviation, 14.69 against
   the theoretical 14.72."
 
-## M4: Variance reduction (to fill in)
+## M4: Variance reduction
 - Antithetic: compare at an equal number of payoff evaluations; the sample is
   the pair average, not each half.
 - Control variate: VRF = 1 / (1 - rho^2); why it helps the ATM call more than the put.
+
+### What a Confidence Interval Is
+When you price an option with Monte Carlo, your simulated `price` is only an approximation
+based on a finite sample of random paths: if you change the random seed, you get a slightly
+different price.
+
+- **Accounting for simulation noise:** By the Central Limit Theorem, across many independent
+  runs with different seeds, your sample mean `price` follows a normal distribution centered
+  on the true theoretical option price $\mu$, with a spread measured by `std_error` ($\text{SE}$).
+- **Meaning of "95% confidence":** A 95% confidence interval means that if you repeated this
+  entire simulation 100 times with 100 different seeds, roughly 95 of the resulting intervals
+  would contain the true option price.
+- **Why variance reduction shrinks it:** Because antithetic variates reduce `std_error`, the
+  95% confidence interval becomes narrower, pinpointing the true price more tightly with the
+  same number of paths.
+
+### Why Pair Averaging Reduces Variance
+In standard Monte Carlo, all $N$ simulated payoffs are independent. If you instead generate
+$N/2$ pairs where each pair uses $Z$ and $-Z$, the two payoffs $Y_{+}$ and $Y_{-}$ have the
+same expected value ($\mathbb{E}[Y_+] = \mathbb{E}[Y_-] = \mu$) because $-Z$ follows the exact
+same $\mathcal{N}(0, I)$ distribution as $Z$.
+
+However, the variance of a pair's average $\bar{Y}_i = \frac{1}{2}(Y_+ + Y_-)$ is:
+
+$$\text{Var}(\bar{Y}_{i})=\frac{1}{4}\left(\text{Var}(Y_{+})+\text{Var}(Y_{-})+2\,\text{Cov}(Y_{+},Y_{-})\right)=\frac{\sigma^{2}+\text{Cov}(Y_{+},Y_{-})}{2}$$
+
+- Because option payoffs are monotonic functions of the underlying asset price (a high $Z$
+  pushes $S_{T}$ up; $-Z$ pushes $S_{T}$ down), $Y_{+}$ and $Y_{-}$ move in opposite
+  directions, making $\text{Cov}(Y_+, Y_-) < 0$.
+- Across $N/2$ independent pairs, the variance of the overall estimator is:
+
+$$\text{Var}(\hat{\mu}_{\text{AV}})=\frac{\text{Var}(\bar{Y}_{i})}{N/2}=\frac{\sigma^{2}+\text{Cov}(Y_{+},Y_{-})}{N}$$
+
+Compared to standard Monte Carlo variance ($\frac{\sigma^{2}}{N}$), the negative covariance
+directly subtracts from the numerator, giving you lower error for the same number of total
+path evaluations ($N$), while also cutting random number generation (`source.fill(z)`) in half.
+
+Notes:
+- The monotonic argument holds for European calls and puts (and other payoffs monotonic in
+  $S_T$); for a non-monotonic payoff (e.g. a straddle) the covariance need not be negative.
+- Measured (N = 10^6, seed 42): call SE 0.014728 -> 0.010405, VRF 2.003; put SE 0.008668 ->
+  0.006628, VRF 1.711; coverage 189/200 for both; time 0.048 -> 0.031 s (call), so the
+  efficiency gain (VRF x time ratio) is ~3.1x for the call, ~2.6x for the put.
+- Treating $Y_+$ and $Y_-$ as two independent samples would use $\sigma^2/N$ instead of
+  $(\sigma^2 + \text{Cov})/N$: with negative covariance the naive SE is too LARGE (about the
+  plain SE), the VRF looks like ~1 and coverage rises to ~99.4%. The sample is the pair.
 
 ## M5: Multithreading (to fill in)
 - RNG streams keyed by block index, not thread id; reduce in block order, so the
