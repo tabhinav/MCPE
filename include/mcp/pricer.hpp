@@ -60,6 +60,9 @@ private:
     // Plain Monte Carlo: one independent path per sample.
     [[nodiscard]] MCResult price_plain(const GBMPathGenerator& gtor, const Payoff& payoff) const;
 
+    [[nodiscard]] MCResult price_antithetic(const GBMPathGenerator& gtor, const Payoff& payoff) const;
+
+
 public:
     explicit MonteCarloPricer(PricerConfig config);
 

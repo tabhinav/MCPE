@@ -37,6 +37,30 @@ mcp::PricerConfig default_config(
         .vr = vr,
     };
 }
+double measure_coverage(
+    mcp::OptionType type,
+    mcp::VarianceReduction vr = mcp::VarianceReduction::None,
+    int num_trials = 200,
+    std::size_t paths_per_trial = 10'000)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption option(kStrike, type);
+    const double bs = mcp::option_price(market, kStrike, kMaturity, type);
+
+    int covered = 0;
+    for (int trial = 0; trial < num_trials; ++trial) {
+        const auto seed = static_cast<std::uint64_t>(trial + 1);
+        const mcp::MonteCarloPricer pricer(default_config(seed, paths_per_trial, vr));
+        const mcp::MCResult mc = pricer.price(gtor, option);
+
+        if (mc.ci_low <= bs && bs <= mc.ci_high) {
+            ++covered;
+        }
+    }
+
+    return static_cast<double>(covered) / static_cast<double>(num_trials);
+}
 
 } // namespace
 
@@ -153,39 +177,155 @@ TEST(MonteCarloEuropean, InvalidConfigThrows)
         (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/2, mcp::VarianceReduction::Antithetic)),
         std::invalid_argument);
     EXPECT_THROW(
+        (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/2, mcp::VarianceReduction::Both)),
+        std::invalid_argument);
+    EXPECT_THROW(
         (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/5, mcp::VarianceReduction::Both)),
         std::invalid_argument);
 }
 
 TEST(MonteCarloEuropean, ValidBoundaryConfigDoesNotThrow)
 {
+    // Smallest valid antithetic configuration: 4 paths = 2 pairs, for both antithetic methods.
     EXPECT_NO_THROW(
         (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/4, mcp::VarianceReduction::Antithetic)));
-    EXPECT_NO_THROW((void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/4, mcp::VarianceReduction::Antithetic)));
+    EXPECT_NO_THROW(
+        (void)mcp::MonteCarloPricer(default_config(42, /*num_paths=*/4, mcp::VarianceReduction::Both)));
 }
 
-TEST(MonteCarloEuropean, MonteCarloPricerTest)
+TEST(MonteCarloEuropean, PlainCoverage)
+{
+    const double call_coverage = measure_coverage(mcp::OptionType::Call);
+    EXPECT_GE(call_coverage, 0.90);
+    EXPECT_LE(call_coverage, 0.99);
+
+    const double put_coverage = measure_coverage(mcp::OptionType::Put);
+    EXPECT_GE(put_coverage, 0.90);
+    EXPECT_LE(put_coverage, 0.99);
+}
+
+TEST(MonteCarloEuropean, AntitheticCallMatchesBlackScholes)
 {
     const auto market = default_market();
     const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
     const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+
     const double bs = mcp::option_price(market, kStrike, kMaturity, mcp::OptionType::Call);
+    const mcp::MCResult mc = pricer.price(gtor, call);
 
-    constexpr int kNumTrials = 200;
-    constexpr std::size_t kPathsPerTrial = 10'000;
-    int covered = 0;
+    EXPECT_LT(std::abs(mc.price - bs), 4.0 * mc.std_error);
+}
 
-    for (int trial = 0; trial < kNumTrials; ++trial) {
-        const auto seed = static_cast<std::uint64_t>(trial + 1);
-        const mcp::MonteCarloPricer pricer(default_config(seed, kPathsPerTrial));
-        const mcp::MCResult mc = pricer.price(gtor, call);
+TEST(MonteCarloEuropean, AntitheticPutMatchesBlackScholes)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
 
-        if (mc.ci_low <= bs && bs <= mc.ci_high) {
-            ++covered;
-        }
-    }
+    const double bs = mcp::option_price(market, kStrike, kMaturity, mcp::OptionType::Put);
+    const mcp::MCResult mc = pricer.price(gtor, put);
 
-    const double coverage = static_cast<double>(covered) / static_cast<double>(kNumTrials);
-    EXPECT_GE(coverage, 0.90);
-    EXPECT_LE(coverage, 0.99);
+    EXPECT_LT(std::abs(mc.price - bs), 4.0 * mc.std_error);
+}
+
+TEST(MonteCarloEuropean, AntitheticCallStandardError)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+
+    const mcp::MCResult mc = pricer.price(gtor, call);
+
+    EXPECT_GE(mc.std_error, 0.01008);
+    EXPECT_LE(mc.std_error, 0.01070);
+}
+
+TEST(MonteCarloEuropean, AntitheticPutStandardError)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+
+    const mcp::MCResult mc = pricer.price(gtor, put);
+
+    EXPECT_GE(mc.std_error, 0.00641);
+    EXPECT_LE(mc.std_error, 0.00681);
+}
+
+TEST(MonteCarloEuropean, AntitheticVarianceReductionFactor)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+
+    const mcp::MonteCarloPricer plain_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::None));
+    const mcp::MonteCarloPricer anti_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+
+    const mcp::MCResult plain_call = plain_pricer.price(gtor, call);
+    const mcp::MCResult anti_call = anti_pricer.price(gtor, call);
+    const double call_se_ratio = plain_call.std_error / anti_call.std_error;
+    const double call_vrf = call_se_ratio * call_se_ratio;
+
+    EXPECT_GE(call_vrf, 1.8);
+    EXPECT_LE(call_vrf, 2.2);
+
+    const mcp::MCResult plain_put = plain_pricer.price(gtor, put);
+    const mcp::MCResult anti_put = anti_pricer.price(gtor, put);
+    const double put_se_ratio = plain_put.std_error / anti_put.std_error;
+    const double put_vrf = put_se_ratio * put_se_ratio;
+
+    EXPECT_GE(put_vrf, 1.5);
+    EXPECT_LE(put_vrf, 1.9);
+}
+
+TEST(MonteCarloEuropean, AntitheticReportsPairsAsSamples)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+
+    const mcp::MCResult mc = pricer.price(gtor, call);
+
+    EXPECT_EQ(mc.num_paths, kDefaultPaths);
+    EXPECT_EQ(mc.num_samples, kDefaultPaths / 2);
+    EXPECT_EQ(mc.beta, 0.0);
+}
+
+TEST(MonteCarloEuropean, AntitheticCoverage)
+{
+    const double call_coverage = measure_coverage(mcp::OptionType::Call, mcp::VarianceReduction::Antithetic);
+    EXPECT_GE(call_coverage, 0.90);
+    EXPECT_LE(call_coverage, 0.99);
+
+    const double put_coverage = measure_coverage(mcp::OptionType::Put, mcp::VarianceReduction::Antithetic);
+    EXPECT_GE(put_coverage, 0.90);
+    EXPECT_LE(put_coverage, 0.99);
+}
+
+TEST(MonteCarloEuropean, AntitheticSameSeedReproducible)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+
+    const mcp::MCResult run1 = pricer.price(gtor, call);
+    const mcp::MCResult run2 = pricer.price(gtor, call);
+
+    EXPECT_EQ(run1.price, run2.price);
+    EXPECT_EQ(run1.std_error, run2.std_error);
 }
