@@ -29,6 +29,7 @@ GBMPathGenerator::GBMPathGenerator(const Market& market_params, double T, std::s
     , drift_per_step_((market_params.interest_rate_val() - market_params.div_yield_val() - 0.5 * market_params.sigma_val() * market_params.sigma_val()) * delta_)
     , volatility_per_step_(market_params.sigma_val() * std::sqrt(delta_))
     , discount_factor_(std::exp(-market_params.interest_rate_val() * T_))
+    , forward_(market_params.stock_val() * std::exp((market_params.interest_rate_val() - market_params.div_yield_val()) * T_))
 {
 }
 

@@ -17,6 +17,7 @@ private:
     const double drift_per_step_;
     const double volatility_per_step_;
     const double discount_factor_;
+    const double forward_;
 
     // throws or returns T unchanged
     static double validated_maturity(double T);
@@ -34,6 +35,11 @@ public:
     [[nodiscard]] std::size_t steps() const noexcept
     {
         return num_steps_;
+    }
+    // Forward price S0 * exp((r - q) * T): the exact risk-neutral mean of S_T (control-variate target).
+    [[nodiscard]] double forward() const noexcept
+    {
+        return forward_;
     }
 
     /*

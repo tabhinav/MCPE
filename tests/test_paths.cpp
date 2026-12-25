@@ -229,3 +229,13 @@ TEST(GBMPathGeneratorTest, MultiStepSameTerminalDistribution) {
     EXPECT_NEAR(log_price_stats.variance(), expected_log_variance, 0.0007);
 }
 
+TEST(GBMPathGeneratorTest, ForwardMatchesAnalytical)
+{
+    const mcp::Market market { 100.0, 0.05, 0.0, 0.2 };
+    const mcp::GBMPathGenerator gtor(market, /*maturity=*/1.0, /*num_steps=*/1);
+    EXPECT_NEAR(gtor.forward(), 105.12710963760241, 1e-12);
+
+    const mcp::Market div_market { 100.0, 0.05, 0.02, 0.2 };
+    const mcp::GBMPathGenerator div_gtor(div_market, /*maturity=*/1.0, /*num_steps=*/1);
+    EXPECT_NEAR(div_gtor.forward(), 103.04545339535169, 1e-12);
+}
