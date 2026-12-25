@@ -567,6 +567,138 @@ Notes:
   $(\sigma^2 + \text{Cov})/N$: with negative covariance the naive SE is too LARGE (about the
   plain SE), the VRF looks like ~1 and coverage rises to ~99.4%. The sample is the pair.
 
+### Control variate on S_T
+- Control X = S_T (undiscounted), known mean E[X] = F = S0 e^{(r-q)T} (= gtor.forward()).
+- Estimator: price = df * (mean_Y - beta * (mean_X - F)), with beta = Cov(Y, X) / Var(X)
+  estimated from the same paths (RunningCovariance). Y = undiscounted payoff.
+- Residual variance = Var(Y) - beta * Cov(Y, X) = Var(Y) (1 - rho^2), so
+  VRF = 1 / (1 - rho^2). Call VRF 6.88 -> rho ~ 0.925; put VRF 2.38 -> rho ~ -0.76.
+- Why it helps the ATM call more than the put: the call payoff rises with S_T over the
+  whole upper half of the distribution, close to a straight line in S_T, so S_T explains
+  most of its variance. The put pays only in the lower tail, where S_T is bounded below
+  by 0 and has little spread, so S_T explains less of it.
+- beta is estimated from the same sample, which gives a bias of order 1/N: negligible
+  at N = 10^6 (far below the SE), and it is the standard practice.
+- sigma = 0 edge case: Var(X) = 0, so beta falls back to 0 (no division by zero);
+  the price is then the exact deterministic value (tested: 4.8770575499).
+- Exact put-call parity: Y_call - Y_put = X - K for every path, so
+  beta_call - beta_put = 1 exactly (measured 1.000000000000), and
+  price_call - price_put = df * (mean_X - K - 1 * (mean_X - F)) = df * (F - K) exactly.
+  The two estimates differ by a constant, so they have the same error, the same SE
+  (0.005615) and the same z (1.570). Tests check parity to 1e-9 (residual ~1e-12).
+
+### Antithetic + control variate ("Both")
+- Apply the control variate to the PAIR averages: Ybar = (Y+ + Y-)/2 against
+  Xbar = (X+ + X-)/2, with N/2 pairs as the samples.
+- Result: SE 0.002754 for both options; VRF 28.6 (call), 9.91 (put); beta 2.505 / 1.505
+  (difference still exactly 1); z = 0.57; coverage 190/200 for each.
+- More than the product of the separate VRFs: call 28.6 vs 2.0 x 6.88 = 13.8;
+  put 9.91 vs 1.71 x 2.38 = 4.1. The methods remove DIFFERENT parts of the variance:
+  - Write the payoff as a function of the shock Z. Antithetic averaging cancels the
+    part that is odd in Z (the roughly linear part), leaving the even part.
+  - The control's pair average Xbar is also the even part of S_T (it behaves like
+    cosh(sigma sqrt(T) Z)), and the even parts of payoff and S_T are both convex
+    in Z, so they are very strongly correlated: the control variate is much more
+    effective on what antithetic leaves than on the raw payoff.
+- Why beta grows to ~2.5: after averaging, Xbar has much smaller variance than X (its
+  linear part is gone), while the remaining covariance with Ybar shrinks less, so
+  beta = Cov / Var gets larger. beta is a regression slope on a different variable;
+  it is not comparable with the plain-CV beta.
+- I first predicted Both would come in BELOW the product of the separate VRFs; the
+  measurement showed the opposite. Measure, don't assume.
+
+### M4 results (S0 = K = 100, r = 5%, q = 0, sigma = 20%, T = 1, N = 10^6, seed 42)
+Produced by apps/variance_reduction.cpp -> results/variance_reduction.csv.
+
+| Option | Method | Price | SE | z vs BS | VRF | Efficiency | beta |
+|--------|--------|-------|----|---------|-----|------------|------|
+| Call | Plain | 10.46802 | 0.014728 | 1.18 | 1.00 | 1 | - |
+| Call | Antithetic | 10.46063 | 0.010405 | 0.97 | 2.00 | ~3.0 | - |
+| Call | Control variate | 10.45940 | 0.005615 | 1.57 | 6.88 | ~6-7 | 0.6734 |
+| Call | Both | 10.45215 | 0.002754 | 0.57 | 28.60 | ~40 | 2.5050 |
+| Put | Plain | 5.57816 | 0.008668 | 0.53 | 1.00 | 1 | - |
+| Put | Antithetic | 5.58019 | 0.006628 | 1.01 | 1.71 | ~2.6 | - |
+| Put | Control variate | 5.58234 | 0.005615 | 1.57 | 2.38 | ~2.3 | -0.3266 |
+| Put | Both | 5.57510 | 0.002754 | 0.57 | 9.91 | ~15 | 1.5050 |
+
+- BS: call 10.450584, put 5.573526.
+- VRF = (SE_plain / SE)^2 (exact, does not change between runs).
+  Efficiency = VRF x time_plain / time: timing is noisy, so it is the median of 5 runs
+  and still moves ~10% between runs (call CV 6.06 one run, 6.78 the next). Quote it
+  approximately.
+- Times: plain and CV ~42-50 ms, antithetic and Both ~27-31 ms (half the normals drawn).
+  CV costs a little time (the covariance update), so its efficiency is slightly below
+  its VRF; antithetic's is well above.
+- Coverage of the 95% CI over 200 seeds (tests): plain 191/194, antithetic 189/189,
+  CV 193/193, Both 190/190 (call/put). All in the expected 0.90-0.99 band.
+
+### Repeated-run check: are the SEs honest? (Part B)
+Produced by the same app -> results/variance_reduction_repeated.csv.
+200 runs x 100,000 paths per method, seeds 1000..1199, the SAME seeds for every method
+(common random numbers: methods are compared on the same luck).
+
+| Option | Method | RMSE | mean SE | RMSE / SE | VRF from errors | VRF single run |
+|--------|--------|------|---------|-----------|-----------------|----------------|
+| Call | Plain | 0.047138 | 0.046539 | 1.013 | 1.00 | 1.00 |
+| Call | Antithetic | 0.032460 | 0.032871 | 0.987 | 2.11 | 2.00 |
+| Call | Control variate | 0.018125 | 0.017736 | 1.022 | 6.76 | 6.88 |
+| Call | Both | 0.009298 | 0.008686 | 1.070 | 25.70 | 28.60 |
+| Put | Plain | 0.030071 | 0.027369 | 1.099 | 1.00 | 1.00 |
+| Put | Antithetic | 0.020947 | 0.020948 | 1.000 | 2.06 | 1.71 |
+| Put | Control variate | 0.018125 | 0.017736 | 1.022 | 2.75 | 2.38 |
+| Put | Both | 0.009298 | 0.008686 | 1.070 | 10.46 | 9.91 |
+
+How to read it (the framing):
+- Part A's VRF is a ratio of SEs estimated from 10^6 samples, so it is PRECISE (well
+  under 1%), but only CORRECT if each method's SE formula is correct.
+- Part B measures the actual error against BS, with no formula involved. RMSE / mean SE
+  ~ 1 means the reported SE matches the real error: the SE is calibrated. That is what
+  makes Part A's VRF trustworthy. Part B checks the formulas; Part A gives the number.
+- RMSE from M = 200 runs has ~5% noise (1/sqrt(2M)), so the expected band is 0.90-1.10.
+  All rows are inside; put plain (1.099) is at the edge, ~2 s.d., normal for one row
+  out of several (other base seeds gave 1.016 and 0.997 for that row).
+- CV call/put rows are identical, and so are Both call/put (exact parity): 6
+  independent checks, not 8.
+- "VRF from errors" = MSE_plain / MSE_method is direct but NOISY: each MSE has ~10%
+  noise, the ratio ~14% (1 s.d.), about +/-30% at 2 s.d. All four rows of an option
+  also share the same plain MSE, so one lucky plain estimate shifts the whole block
+  (here put plain came out ~20% high, so every put VRF is ~15-20% high).
+  Other base seeds gave call antithetic 1.52 and 2.45, call Both 23.2 and 34.0.
+- Noise depends on M (runs), not N (paths per run): 1000 x 20,000 costs the same time
+  and is ~2.2x tighter. Kept 200 x 100,000; the conclusion is the same.
+- What a failure would look like: a method consistently near 0.7 or 1.4 across seeds,
+  e.g. naive antithetic (treating 10^6 correlated paths as independent) gives ~1.4
+  for the call because its SE is too large.
+- Do NOT say "VRF confirmed to within X% by repeated runs": Part B confirms calibration,
+  not the third digit of the VRF.
+- My own earlier estimate of "+/-10-15%" for the VRF scatter quoted 1 s.d. as if it
+  were the full range; checking with other seeds showed ~+/-30%.
+
+### Practical lessons from M4
+- Count N as paths simulated for every method, so methods are compared at equal work;
+  antithetic and Both report num_samples = N/2 pairs.
+- The sample for antithetic is the PAIR AVERAGE; the SE uses N/2 pair averages.
+- validate_config: antithetic and Both need even N >= 4 (at least 2 pairs, so the
+  sample variance exists).
+- Compute beta with a ternary on var_x() > 0 so sigma = 0 cannot divide by zero.
+- Residual variance clamped at 0 (max(0, var_y - beta * cov)) against rounding.
+- Running from the wrong folder makes the relative path results/... fail; the app
+  checks the file opens before doing any work, so the error appears immediately.
+- assert() is compiled out when NDEBUG is defined (Release builds).
+
+### M4 interview lines
+- "With S_T as a control variate and antithetic pairs combined, the standard error at a
+  million paths fell from 0.0147 to 0.00275 for an at-the-money call: a variance
+  reduction factor of 28.6, and about 40 times less compute for the same accuracy."
+- "The combination beats the product of the two separate factors, 28.6 against 13.8,
+  because antithetic pairing removes the odd part of the payoff and what is left is
+  much more strongly correlated with the paired control."
+- "Variance reduction factors are only as good as the SE formulas, so I checked each
+  method empirically: over 200 independent runs, the actual error matched the
+  reported SE within the 5% sampling noise for all four methods."
+- "With S_T as the control, put-call parity holds exactly in the Monte Carlo estimates,
+  because the call and put payoffs differ by S_T - K, and beta_call - beta_put = 1."
+
 ## M5: Multithreading (to fill in)
 - RNG streams keyed by block index, not thread id; reduce in block order, so the
   result is bit-identical for any thread count.
