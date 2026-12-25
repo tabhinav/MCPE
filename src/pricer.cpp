@@ -111,6 +111,61 @@ MCResult MonteCarloPricer::price_antithetic(const GBMPathGenerator& gtor, const 
     return MCResult { .price = price, .std_error = std_error, .ci_low = ci_low, .ci_high = ci_high, .num_paths = config_.num_paths, .num_samples = num_pairs, .seconds = elapsed, .beta = 0.0 };
 }
 
+// Control variate on the terminal price X = S_T, whose risk-neutral mean is known exactly:
+// E[X] = F = S0 * exp((r - q) * T) (gtor.forward()). With Y = payoff on the same paths:
+//   price = df * ( mean(Y) - beta * (mean(X) - F) ),   beta = Cov(Y, X) / Var(X).
+// Unbiased for any fixed beta, since E[mean(X) - F] = 0; estimating beta from the same paths
+// adds a bias of order 1/N (negligible here). Variance falls by 1 / (1 - rho^2), where rho is
+// the correlation of Y and X: about 6.9x for the ATM call, 2.4x for the put.
+MCResult MonteCarloPricer::price_control_variate(const GBMPathGenerator& gtor, const Payoff& payoff) const
+{
+    // Stream 0 of the master seed (M5 will use one stream per block of paths).
+    NormalSource source(config_.seed, 0);
+    RunningCovariance cov; // pairs (S_T, payoff), undiscounted; discounting is applied once at the end
+
+    // Buffers allocated once and reused for every path: nothing allocates in the loop.
+    std::vector<double> z(gtor.steps());
+    std::vector<double> path(gtor.steps());
+
+    // Time only the simulation loop; steady_clock never jumps (system_clock can).
+    using timer = std::chrono::steady_clock;
+    const auto start = timer::now();
+    for (std::size_t i = 0; i < config_.num_paths; ++i) {
+        source.fill(z);
+        gtor.generate(z, path);
+        const double y = payoff(path);
+        const double x = path.back();
+        cov.update(x, y);
+    }
+    const auto end = timer::now();
+    const auto elapsed = std::chrono::duration<double>(end - start).count();
+
+    // e^{-rT} is the same for every path, so discounting the mean (and scaling the
+    // standard deviation by the same constant) equals discounting each payoff.
+    const double df = gtor.discount_factor();
+
+    // Optimal coefficient beta = Cov(Y, X) / Var(X): the slope of regressing payoff on S_T.
+    // If sigma = 0, every path ends at the forward, Var(X) = 0 and the control carries no
+    // information: fall back to plain MC (beta = 0) instead of dividing 0 by 0.
+    const double beta = cov.var_x() > 0.0 ? cov.covariance() / cov.var_x() : 0.0;
+
+    const double price = df * (cov.mean_y() - beta * (cov.mean_x() - gtor.forward()));
+    // Residual variance Var(Y - beta X) = Var(Y) - beta Cov(Y, X) = Var(Y)(1 - rho^2).
+    // Clamped at 0: with near-perfect correlation, rounding could make it slightly negative.
+    const double residual_var = std::max(0.0, cov.var_y() - beta * cov.covariance());
+
+    const double std_error = df * std::sqrt(residual_var / static_cast<double>(config_.num_paths));
+
+    constexpr double z95 = 1.959963984540054; // 97.5% standard normal quantile
+
+    const double half_width = z95 * std_error;
+    const double ci_low = price - half_width;
+    const double ci_high = price + half_width;
+
+    // Each path is one sample, so num_samples == num_paths; beta is reported in the result.
+    return MCResult { .price = price, .std_error = std_error, .ci_low = ci_low, .ci_high = ci_high, .num_paths = config_.num_paths, .num_samples = config_.num_paths, .seconds = elapsed, .beta = beta };
+}
+
 // Dispatches once, before any simulation loop, to the helper for the chosen method, so
 // the hot loops contain no per-path branching on the method.
 MCResult MonteCarloPricer::price(const GBMPathGenerator& gtor, const Payoff& payoff) const
@@ -124,7 +179,7 @@ MCResult MonteCarloPricer::price(const GBMPathGenerator& gtor, const Payoff& pay
         return price_antithetic(gtor, payoff);
     case VarianceReduction::ControlVariate:
         // Control variate on S_T: known mean S0*exp((r-q)T).
-        throw std::logic_error("VarianceReduction::ControlVariate is not implemented yet");
+        return price_control_variate(gtor, payoff);
     case VarianceReduction::Both:
         // Control variate applied to antithetic pair averages.
         throw std::logic_error("VarianceReduction::Both is not implemented yet");

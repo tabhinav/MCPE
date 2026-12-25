@@ -34,13 +34,13 @@ struct PricerConfig {
 // Output of one pricing run. Build it with designated initializers (.price = ...):
 // positional initialization silently misplaces values if fields are added or reordered.
 struct MCResult {
-    double price;            // discounted Monte Carlo estimate of the option price
-    double std_error;        // estimated standard error of price (discounted)
-    double ci_low, ci_high;  // 95% confidence interval: price -/+ 1.96 * std_error
-    std::size_t num_paths;   // paths simulated, as requested in PricerConfig
+    double price; // discounted Monte Carlo estimate of the option price
+    double std_error; // estimated standard error of price (discounted)
+    double ci_low, ci_high; // 95% confidence interval: price -/+ 1.96 * std_error
+    std::size_t num_paths; // paths simulated, as requested in PricerConfig
     std::size_t num_samples = 0; // samples the SE is computed from: num_paths, or num_paths / 2 for Antithetic and Both
-    double seconds;          // wall-clock time of the simulation loop only (steady_clock)
-    double beta = 0.0;       // control-variate coefficient used; 0 when no control variate
+    double seconds; // wall-clock time of the simulation loop only (steady_clock)
+    double beta = 0.0; // control-variate coefficient used; 0 when no control variate
 };
 
 // Prices an option by Monte Carlo: NormalSource -> GBMPathGenerator -> Payoff -> statistics.
@@ -59,9 +59,8 @@ private:
     // stream (stream 0 of config_.seed) and its own statistics.
     // Plain Monte Carlo: one independent path per sample.
     [[nodiscard]] MCResult price_plain(const GBMPathGenerator& gtor, const Payoff& payoff) const;
-
     [[nodiscard]] MCResult price_antithetic(const GBMPathGenerator& gtor, const Payoff& payoff) const;
-
+    [[nodiscard]] MCResult price_control_variate(const GBMPathGenerator& gtor, const Payoff& payoff) const;
 
 public:
     explicit MonteCarloPricer(PricerConfig config);
