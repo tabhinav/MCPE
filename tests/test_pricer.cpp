@@ -516,3 +516,182 @@ TEST(MonteCarloEuropean, ControlVariateSameSeedReproducible)
     EXPECT_EQ(run1.std_error, run2.std_error);
     EXPECT_EQ(run1.beta, run2.beta);
 }
+TEST(MonteCarloEuropean, BothCallMatchesBlackScholes)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const double bs = mcp::option_price(market, kStrike, kMaturity, mcp::OptionType::Call);
+    const mcp::MCResult mc = pricer.price(gtor, call);
+
+    EXPECT_LT(std::abs(mc.price - bs), 4.0 * mc.std_error);
+}
+
+TEST(MonteCarloEuropean, BothPutMatchesBlackScholes)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const double bs = mcp::option_price(market, kStrike, kMaturity, mcp::OptionType::Put);
+    const mcp::MCResult mc = pricer.price(gtor, put);
+
+    EXPECT_LT(std::abs(mc.price - bs), 4.0 * mc.std_error);
+}
+
+TEST(MonteCarloEuropean, BothStandardError)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    constexpr double expected_se = 0.00275;
+
+    const mcp::MCResult mc_call = pricer.price(gtor, call);
+    EXPECT_NEAR(mc_call.std_error, expected_se, 0.05 * expected_se);
+
+    const mcp::MCResult mc_put = pricer.price(gtor, put);
+    EXPECT_NEAR(mc_put.std_error, expected_se, 0.05 * expected_se);
+}
+
+TEST(MonteCarloEuropean, BothBeatsEachMethodAlone)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+
+    const mcp::MonteCarloPricer anti_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Antithetic));
+    const mcp::MonteCarloPricer cv_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::ControlVariate));
+    const mcp::MonteCarloPricer both_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const mcp::MCResult anti_call = anti_pricer.price(gtor, call);
+    const mcp::MCResult cv_call = cv_pricer.price(gtor, call);
+    const mcp::MCResult both_call = both_pricer.price(gtor, call);
+    EXPECT_LT(both_call.std_error, anti_call.std_error);
+    EXPECT_LT(both_call.std_error, cv_call.std_error);
+
+    const mcp::MCResult anti_put = anti_pricer.price(gtor, put);
+    const mcp::MCResult cv_put = cv_pricer.price(gtor, put);
+    const mcp::MCResult both_put = both_pricer.price(gtor, put);
+    EXPECT_LT(both_put.std_error, anti_put.std_error);
+    EXPECT_LT(both_put.std_error, cv_put.std_error);
+}
+
+TEST(MonteCarloEuropean, BothVarianceReductionFactor)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+
+    const mcp::MonteCarloPricer plain_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::None));
+    const mcp::MonteCarloPricer both_pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const mcp::MCResult plain_call = plain_pricer.price(gtor, call);
+    const mcp::MCResult both_call = both_pricer.price(gtor, call);
+    const double call_se_ratio = plain_call.std_error / both_call.std_error;
+    const double call_vrf = call_se_ratio * call_se_ratio;
+
+    EXPECT_GE(call_vrf, 22.0);
+    EXPECT_LE(call_vrf, 36.0);
+
+    const mcp::MCResult plain_put = plain_pricer.price(gtor, put);
+    const mcp::MCResult both_put = both_pricer.price(gtor, put);
+    const double put_se_ratio = plain_put.std_error / both_put.std_error;
+    const double put_vrf = put_se_ratio * put_se_ratio;
+
+    EXPECT_GE(put_vrf, 7.5);
+    EXPECT_LE(put_vrf, 12.5);
+}
+
+TEST(MonteCarloEuropean, BothPutCallParityExact)
+{
+    // Parity remains exact because pair-averaging preserves linearity:
+    // 0.5 * ((C_+ - P_+) + (C_- - P_-)) = 0.5 * (S_T,+ + S_T,-) - K,
+    // which is linear in the pair-averaged control variate.
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const mcp::MCResult mc_call = pricer.price(gtor, call);
+    const mcp::MCResult mc_put = pricer.price(gtor, put);
+
+    const double expected_diff = kSpot * std::exp(-kDividend * kMaturity)
+        - kStrike * std::exp(-kRate * kMaturity);
+    EXPECT_NEAR(mc_call.price - mc_put.price, expected_diff, 1e-9);
+}
+
+TEST(MonteCarloEuropean, BothBeta)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::EuropeanOption put(kStrike, mcp::OptionType::Put);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const mcp::MCResult mc_call = pricer.price(gtor, call);
+    const mcp::MCResult mc_put = pricer.price(gtor, put);
+
+    EXPECT_NEAR(mc_call.beta - mc_put.beta, 1.0, 1e-9);
+}
+
+TEST(MonteCarloEuropean, BothReportsPairsAsSamples)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const mcp::MCResult mc = pricer.price(gtor, call);
+
+    EXPECT_EQ(mc.num_paths, kDefaultPaths);
+    EXPECT_EQ(mc.num_samples, kDefaultPaths / 2);
+    EXPECT_NE(mc.beta, 0.0);
+}
+
+TEST(MonteCarloEuropean, BothCoverage)
+{
+    const double call_coverage = measure_coverage(mcp::OptionType::Call, mcp::VarianceReduction::Both);
+    EXPECT_GE(call_coverage, 0.90);
+    EXPECT_LE(call_coverage, 0.99);
+
+    const double put_coverage = measure_coverage(mcp::OptionType::Put, mcp::VarianceReduction::Both);
+    EXPECT_GE(put_coverage, 0.90);
+    EXPECT_LE(put_coverage, 0.99);
+}
+
+TEST(MonteCarloEuropean, BothSameSeedReproducible)
+{
+    const auto market = default_market();
+    const mcp::GBMPathGenerator gtor(market, kMaturity, /*num_steps=*/1);
+    const mcp::EuropeanOption call(kStrike, mcp::OptionType::Call);
+    const mcp::MonteCarloPricer pricer(
+        default_config(kDefaultSeed, kDefaultPaths, mcp::VarianceReduction::Both));
+
+    const mcp::MCResult run1 = pricer.price(gtor, call);
+    const mcp::MCResult run2 = pricer.price(gtor, call);
+
+    EXPECT_EQ(run1.price, run2.price);
+    EXPECT_EQ(run1.std_error, run2.std_error);
+    EXPECT_EQ(run1.beta, run2.beta);
+}
+

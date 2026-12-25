@@ -61,6 +61,7 @@ private:
     [[nodiscard]] MCResult price_plain(const GBMPathGenerator& gtor, const Payoff& payoff) const;
     [[nodiscard]] MCResult price_antithetic(const GBMPathGenerator& gtor, const Payoff& payoff) const;
     [[nodiscard]] MCResult price_control_variate(const GBMPathGenerator& gtor, const Payoff& payoff) const;
+    [[nodiscard]] MCResult price_both(const GBMPathGenerator& gtor, const Payoff& payoff) const;
 
 public:
     explicit MonteCarloPricer(PricerConfig config);
